@@ -1,0 +1,41 @@
+{
+  "name": "git-still",
+  "version": "1.0.0",
+  "description": "Check which parts of a Git commit are still present on branches and tags, even after a squash or revert.",
+  "license": "MIT",
+  "author": "aminabdiii (https://github.com/aminabdiii)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aminabdiii/git-still.git"
+  },
+  "keywords": [
+    "git",
+    "cli",
+    "diff",
+    "squash",
+    "revert",
+    "cherry-pick"
+  ],
+  "type": "module",
+  "bin": {
+    "git-still": "cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "src"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "format": "prettier --write .",
+    "check": "prettier --check . && npm test"
+  },
+  "prettier": {
+    "printWidth": 100
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  }
+}
