@@ -31,11 +31,11 @@ release    yes          PARTIAL  1/2
 
 ## Install
 
-Requires Node.js 20+ and a recent Git on your PATH. Install the packaged
-[GitHub release](https://github.com/aminabdiii/git-still/releases/tag/v1.0.0).
+Requires Node.js 20+ and a recent Git on your PATH. Install
+[`git-still` from npm](https://www.npmjs.com/package/git-still).
 
 ```sh
-npm install -g https://github.com/aminabdiii/git-still/releases/download/v1.0.0/git-still-1.0.0.tgz
+npm install -g git-still
 git still -h
 ```
 
