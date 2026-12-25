@@ -1,5 +1,7 @@
 # git-still
 
+![git-still v1.1.0 — Compare a Git commit with branches and tags.](https://raw.githubusercontent.com/aminabdiii/git-still/main/assets/release/v1.1.0/npm-readme-banner.jpg)
+
 [![npm version](https://img.shields.io/npm/v/git-still)](https://www.npmjs.com/package/git-still) [![CI](https://github.com/aminabdiii/git-still/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aminabdiii/git-still/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Which parts of a fix are still in your release branch?**
