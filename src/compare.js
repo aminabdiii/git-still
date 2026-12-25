@@ -23,12 +23,13 @@ function compareFile(file, target) {
   const { before, after, hunks } = file;
   const count = hunks.length || 1;
 
-  if (sameEntry(after, target)) return Array(count).fill("present");
-  if (sameEntry(before, target)) return Array(count).fill("before");
-  if (!hunks.length || after.mode !== target?.mode) {
-    return Array(count).fill("unclear");
+  if (sameEntry(after, target)) return Array(count).fill({ state: "present" });
+  if (sameEntry(before, target)) return Array(count).fill({ state: "before" });
+  if (!target) return Array(count).fill({ state: "unclear", reason: "PATH_MISSING" });
+  if ((after ?? before).mode !== target.mode) {
+    return Array(count).fill({ state: "unclear", reason: "MODE_MISMATCH" });
   }
-
+  if (!hunks.length) return [{ state: "unclear", reason: "ENTRY_MISMATCH" }];
   return matchHunks(readBlob(target.id), hunks);
 }
 
@@ -38,11 +39,12 @@ export function compare(files, target) {
     files.map((file) => file.path),
   );
   return files.flatMap((file) => {
-    const states = compareFile(file, entries.get(file.path));
-    return states.map((state, index) => ({
+    const matches = compareFile(file, entries.get(file.path));
+    return matches.map(({ state, reason }, index) => ({
       path: file.path,
-      line: file.hunks[index]?.line,
+      line: file.hunks[index]?.line ?? null,
       state,
+      reason,
     }));
   });
 }

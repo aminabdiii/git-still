@@ -53,7 +53,7 @@ function repository(t) {
     return stdout;
   }
 
-  return { cwd, git, snapshot, run, check };
+  return { cwd, env, git, snapshot, run, check };
 }
 
 test("distinguishes a squash, an undo, a partial undo and a rewrite", (t) => {
@@ -97,11 +97,27 @@ test("a block may move but must match uniquely on a line boundary", (t) => {
   snapshot("both", { file: "old\nnew\n" }, change);
   snapshot("moved", { file: "preface\nnew\n" }, change);
   snapshot("suffix", { file: "renew\n" }, change);
-  const output = check("fix", "repeated", "both", "moved", "suffix");
-  assert.match(output, /repeated +yes +UNCLEAR/);
-  assert.match(output, /both +yes +UNCLEAR/);
+  const output = check("fix", "repeated", "both", "moved", "suffix", "--details");
+  assert.match(output, /repeated +yes +UNCLEAR +0\/1\n +unclear +file:1  MULTIPLE_MATCHES/);
+  assert.match(output, /both +yes +UNCLEAR +0\/1\n +unclear +file:1  BOTH_VERSIONS/);
   assert.match(output, /moved +yes +PRESENT/);
-  assert.match(output, /suffix +yes +UNCLEAR/);
+  assert.match(output, /suffix +yes +UNCLEAR +0\/1\n +unclear +file:1  NO_MATCH/);
+});
+
+test("reports a unique matching block even when it moved to another function", (t) => {
+  const { snapshot, check } = repository(t);
+  const old = "function a() {\n  // retry\n  // settings\n  return 1;\n  // config\n  // end\n}\n";
+  const next = old.replace("return 1", "return 2");
+  const base = snapshot("base", { "file.js": old });
+  const fix = snapshot("fix", { "file.js": next }, base);
+  snapshot(
+    "main",
+    {
+      "file.js": next.replace("function a", "function b") + "\nfunction a() {\n  return 1;\n}\n",
+    },
+    fix,
+  );
+  assert.match(check("fix"), /HEAD +yes +PRESENT +1\/1/);
 });
 
 test("recognizes edits at the start and end when the other end changes", (t) => {
@@ -151,6 +167,107 @@ test("local diff settings cannot combine independent edits or hide blank lines",
   assert.match(check("fix"), /HEAD +yes +PARTIAL +1\/2/);
 });
 
+test("preserves patch context even when GIT_DIFF_OPTS requests zero context", (t) => {
+  const { env, snapshot, check } = repository(t);
+  const base = snapshot("base", { file: "context\nold\nend\n" });
+  const fix = snapshot("fix", { file: "context\nnew\nend\n" }, base);
+  snapshot("main", { file: "different context\nnew\nend\n" }, fix);
+  const baseline = check("fix", "--details");
+  assert.match(baseline, /HEAD +yes +UNCLEAR +0\/1\n +unclear +file:2  NO_MATCH/);
+  env.GIT_DIFF_OPTS = "--unified=0";
+  assert.equal(check("fix", "--details"), baseline);
+});
+
+test("diff config cannot change hunk boundaries or require an order file", (t) => {
+  const { snapshot, git, check } = repository(t);
+  const old = "}\na();\n}\n  step();\n\na();\n  try();\n";
+  const next = "}\na();\n\n\n\na();\n}\n  step();\n\na();\n\n  try();\n";
+  const base = snapshot("base", { file: old });
+  snapshot("main", { file: next }, base);
+  const baseline = check("main", "--details");
+  assert.match(baseline, /HEAD +yes +PRESENT +2\/2/);
+  git(["config", "diff.indentHeuristic", "false"]);
+  assert.equal(check("main", "--details"), baseline);
+  git(["config", "diff.orderFile", "missing-order-file"]);
+  assert.equal(check("main", "--details"), baseline);
+});
+
+test("explains whole-entry mismatches and honors exact additions and deletions", (t) => {
+  const { snapshot, git, check } = repository(t);
+  const base = snapshot("base", { edited: "old\n", removed: "old\n" });
+  const fix = snapshot("fix", { added: "created\n", edited: "new\n" }, base);
+  snapshot("rewritten", { added: "created\nappended\n", removed: "different\n" }, fix);
+  git(["read-tree", fix]);
+  git(["update-index", "--cacheinfo", "100755", git(["rev-parse", fix + ":edited"]), "edited"]);
+  const changedMode = git(["commit-tree", git(["write-tree"]), "-p", fix, "-m", "executable"]);
+  git(["update-ref", "refs/heads/executable", changedMode]);
+
+  const output = check("fix", "base", "fix", "rewritten", "executable", "--details");
+  assert.match(output, /base +no +BEFORE +0\/3\n +before +added/);
+  assert.match(
+    output,
+    /fix +yes +PRESENT +3\/3\n +present +added\n +present +edited:1\n +present +removed\n/,
+  );
+  assert.match(
+    output,
+    /rewritten +yes +UNCLEAR +0\/3\n +unclear +added  ENTRY_MISMATCH\n +unclear +edited:1  PATH_MISSING\n +unclear +removed  ENTRY_MISMATCH/,
+  );
+  assert.match(
+    output,
+    /executable +yes +UNCLEAR +2\/3\n +present +added\n +unclear +edited:1  MODE_MISMATCH/,
+  );
+});
+
+test("outputs a versioned JSON report with resolved commits and optional details", (t) => {
+  const { snapshot, git, check } = repository(t);
+  const file = "src/[v1] نرخ.js";
+  const base = snapshot("base", { [file]: "old\n" });
+  const fix = snapshot("fix", { [file]: "new\n", readme: "text\n" }, base);
+  const head = snapshot("main", { [file]: "rewritten\n", readme: "text\n" }, fix);
+  git(["tag", "-a", "v1", "-m", "release", "base"]);
+
+  const output = JSON.parse(check("--json", "fix", "HEAD", "v1", "--details"));
+  const headSummary = {
+    ref: "HEAD",
+    sha: head,
+    inHistory: true,
+    status: "UNCLEAR",
+    matched: 1,
+    total: 2,
+  };
+  assert.deepEqual(output, {
+    schemaVersion: 1,
+    source: { ref: "fix", sha: fix },
+    targets: [
+      {
+        ...headSummary,
+        details: [
+          { path: "readme", line: null, state: "present" },
+          { path: file, line: 1, state: "unclear", reason: "NO_MATCH" },
+        ],
+      },
+      {
+        ref: "v1",
+        sha: base,
+        inHistory: false,
+        status: "BEFORE",
+        matched: 0,
+        total: 2,
+        details: [
+          { path: "readme", line: null, state: "before" },
+          { path: file, line: 1, state: "before" },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(JSON.parse(check("fix", "--json")), {
+    schemaVersion: 1,
+    source: output.source,
+    targets: [headSummary],
+  });
+  assert.match(check("fix", "HEAD", "v1"), /HEAD +yes +UNCLEAR +1\/2\nv1 +no +BEFORE +0\/2/);
+});
+
 test("a merge uses its first parent, including when addressed by tag", (t) => {
   const { snapshot, git, check } = repository(t);
   const left = snapshot("left", { a: "1" });
@@ -164,7 +281,14 @@ test("fails without a partial report on invalid input or an empty change", (t) =
   const { snapshot, run } = repository(t);
   const base = snapshot("base", { file: "a" });
   snapshot("main", { file: "a" }, base);
-  for (const args of [["base", "main", "missing"], ["--oops"], ["--details"], ["main"]]) {
+  for (const args of [
+    ["base", "main", "missing"],
+    ["base", "main", "missing", "--json"],
+    ["--oops"],
+    ["--details"],
+    ["--json"],
+    ["main"],
+  ]) {
     const result = run(...args);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
@@ -200,10 +324,16 @@ test("one remaining block cannot account for two separate edits", (t) => {
   const fix = snapshot("fix", { file: next + "\n" + next }, base);
   snapshot("one", { file: next }, fix);
   snapshot("previous", { file: old }, fix);
-  const output = check("fix", "fix", "one", "previous");
+  const output = check("fix", "fix", "one", "previous", "--details");
   assert.match(output, /fix +yes +PRESENT +2\/2/);
-  assert.match(output, /one +yes +UNCLEAR +0\/2/);
-  assert.match(output, /previous +yes +UNCLEAR +0\/2/);
+  assert.match(
+    output,
+    /one +yes +UNCLEAR +0\/2\n +unclear +file:3  OVERLAPPING_MATCHES\n +unclear +file:9  OVERLAPPING_MATCHES/,
+  );
+  assert.match(
+    output,
+    /previous +yes +UNCLEAR +0\/2\n +unclear +file:3  OVERLAPPING_MATCHES\n +unclear +file:9  OVERLAPPING_MATCHES/,
+  );
 });
 
 test("a carriage return followed by @@ in source text is not a diff header", (t) => {
@@ -221,4 +351,5 @@ test("reports uncertain ancestry at a shallow boundary", (t) => {
   const tip = snapshot("main", { file: "b" }, fix);
   writeFileSync(join(cwd, ".git", "shallow"), tip + "\n");
   assert.match(check("fix"), /HEAD +\? +PRESENT +1\/1/);
+  assert.equal(JSON.parse(check("fix", "--json")).targets[0].inHistory, null);
 });

@@ -52,7 +52,9 @@ function contains(outer, inner) {
 function matchHunk(text, hunk) {
   const before = locate(text, hunk.before);
   const after = locate(text, hunk.after);
-  if (before?.repeated || after?.repeated) return null;
+  if (before?.repeated || after?.repeated) {
+    return { state: "unclear", reason: "MULTIPLE_MATCHES" };
+  }
 
   // At a file edge, inserting a line can leave the entire old context
   // inside the new block. Two independent matches remain ambiguous.
@@ -62,7 +64,7 @@ function matchHunk(text, hunk) {
   if (before && (!after || contains(before, after))) {
     return { ...before, state: "before" };
   }
-  return null;
+  return { state: "unclear", reason: before && after ? "BOTH_VERSIONS" : "NO_MATCH" };
 }
 
 export function matchHunks(content, hunks) {
@@ -71,14 +73,17 @@ export function matchHunks(content, hunks) {
   const matches = hunks.map((hunk) => matchHunk(text, hunk));
 
   // Two independent edits cannot claim the same lines in the target.
-  const byPosition = matches.filter(Boolean).sort((a, b) => a.start - b.start);
+  const byPosition = matches.filter((match) => match.start !== undefined);
+  byPosition.sort((a, b) => a.start - b.start);
   let furthest;
   for (const match of byPosition) {
     if (furthest && match.start < furthest.end) {
       furthest.state = "unclear";
       match.state = "unclear";
+      furthest.reason = "OVERLAPPING_MATCHES";
+      match.reason = "OVERLAPPING_MATCHES";
     }
     if (!furthest || match.end > furthest.end) furthest = match;
   }
-  return matches.map((match) => match?.state ?? "unclear");
+  return matches;
 }

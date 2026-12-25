@@ -7,6 +7,8 @@ const env = {
   GIT_ALLOW_PROTOCOL: "",
   LC_ALL: "C",
 };
+// Git gives this variable precedence over the patch's --unified option.
+delete env.GIT_DIFF_OPTS;
 
 function run(args, accepted = [0]) {
   const result = spawnSync("git", ["--literal-pathspecs", ...args], {
@@ -45,8 +47,8 @@ function isShallow() {
 
 export function inHistory(source, target) {
   const result = run(["merge-base", "--is-ancestor", source, target], [0, 1]);
-  if (result.status === 0) return "yes";
-  return isShallow() ? "?" : "no";
+  if (result.status === 0) return true;
+  return isShallow() ? null : false;
 }
 
 function entry(mode, id) {
@@ -129,8 +131,10 @@ export function readPatch(before, after) {
     "--no-ext-diff",
     "--no-textconv",
     "--diff-algorithm=myers",
+    "--indent-heuristic",
     "--inter-hunk-context=0",
     "--unified=2",
+    "-O/dev/null",
     before,
     after,
     "--",

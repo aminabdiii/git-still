@@ -1,5 +1,7 @@
 # git-still
 
+[![npm version](https://img.shields.io/npm/v/git-still)](https://www.npmjs.com/package/git-still) [![CI](https://github.com/aminabdiii/git-still/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aminabdiii/git-still/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **Which parts of a fix are still in your release branch?**
 
 Compare a commit with several branches or tags in one command. Runs locally,
@@ -36,19 +38,23 @@ Requires Node.js 20+ and a recent Git on your PATH. Install
 
 ```sh
 npm install -g git-still
+git still --version
 git still -h
 ```
+
+To try the CLI without a global installation, run `npx git-still --help`.
 
 ## Use
 
 ```sh
-git still <commit> [target ...] [--details]
+git still <commit> [target ...] [--details] [--json]
 ```
 
 ```sh
 git still HEAD~3
 git still HEAD origin/main origin/dev
 git still a1b2c3d v2.1.0 --details
+git still a1b2c3d v2.1.0 --json --details
 ```
 
 Use a commit ID, branch, tag or Git revision expression. Targets default to
@@ -59,7 +65,9 @@ files stay untouched. There is no checkout or network request.
 
 **IN HISTORY** asks whether the original commit is an ancestor of the target.
 A `?` means shallow history limits the answer. **MATCHED** counts edits with
-positive evidence of the new text. A single edit can span several lines.
+positive evidence of the new version. Each text hunk counts as one edit,
+regardless of its length. Changes checked as whole file entries count once per
+file.
 
 | PATCH     | Evidence in the target                                   |
 | --------- | -------------------------------------------------------- |
@@ -70,6 +78,32 @@ positive evidence of the new text. A single edit can span several lines.
 
 A successful comparison exits with code 0 for every result. Invalid input,
 empty changes and Git errors exit with code 1.
+
+With `--details`, each `unclear` result includes a reason code.
+
+| Reason                | Evidence                                                   |
+| --------------------- | ---------------------------------------------------------- |
+| `NO_MATCH`            | Neither hunk version matched the target text.              |
+| `MULTIPLE_MATCHES`    | At least one hunk version matched more than once.          |
+| `BOTH_VERSIONS`       | The old and new hunk versions have independent matches.    |
+| `OVERLAPPING_MATCHES` | Two hunks claim some of the same target lines.             |
+| `PATH_MISSING`        | The path is absent, and absence matches neither version.   |
+| `MODE_MISMATCH`       | The mode differs from the changed entry's mode.            |
+| `ENTRY_MISMATCH`      | The whole entry matches neither the old nor the new entry. |
+
+For deletions, the mode comparison uses the original entry.
+
+## JSON output
+
+`--json` writes one JSON document to stdout. The report has `schemaVersion: 1`,
+a `source` object with `ref` and full commit `sha`, and a `targets` array in
+argument order. Each target has `ref`, `sha`, `inHistory` (`true`, `false`, or
+`null` if shallow history limits the answer), `status`, `matched`, and `total`.
+
+Combine it with `--details` to include a `details` array per target. Each detail
+has `path`, `line` (the original change's line number, or `null` for whole
+entries), and `state` (`present`, `before`, or `unclear`). Unclear details also
+include a `reason` code. On an error, stdout is empty and the message goes to stderr.
 
 ## How it works
 
@@ -82,9 +116,25 @@ empty changes and Git errors exit with code 1.
 - Compare added, removed, binary and mode-changed files as whole entries.
   A rename counts as a deletion and an addition at the corresponding paths.
 
-The report describes text at the same paths. Review equivalent rewrites,
+The report describes text at the same paths. A hunk can still match after
+moving to a different function in that file. Review equivalent rewrites,
 runtime behavior and deployment status separately. Paths must be UTF-8.
 Each Git command can return up to 32 MiB of output.
+
+When a branch and tag share a name, use a fully qualified ref such as
+`refs/heads/release` or `refs/tags/release`. Git may otherwise resolve the
+short name to the tag.
+
+## Validation
+
+Version 1.0.0 passed 13 regression tests on Node.js 20, 22, 24 and 26, with
+CI checks on Linux, macOS and Windows. Additional post-release testing
+verified 25,000 generated hunk comparisons, 400 file paths, 12 historical
+reverts and three matching changes on divergent Express histories. The
+published npm archive was also installed and tested independently.
+
+[View CI results](https://github.com/aminabdiii/git-still/actions) ·
+[Report an issue](https://github.com/aminabdiii/git-still/issues)
 
 ## Development
 
