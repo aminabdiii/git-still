@@ -9,10 +9,16 @@ function parseHunk(block) {
   let firstChange;
   let before = "";
   let after = "";
+  let added = false;
+  let removed = false;
+  let lastPrefix;
 
   for (const [index, line] of lines.entries()) {
     const prefix = line[0];
     if (![" ", "+", "-"].includes(prefix)) continue;
+    lastPrefix = prefix;
+    if (prefix === "+") added = true;
+    if (prefix === "-") removed = true;
 
     // Git adds a marker after a final line that has no newline in the blob.
     const endsFile = lines[index + 1]?.startsWith("\\");
@@ -25,7 +31,16 @@ function parseHunk(block) {
     }
   }
 
-  return { before, after, line: Math.max(1, firstChange) };
+  // For a pure insertion or deletion the shorter side is only context.
+  // At a file edge that context must still touch the same boundary.
+  const contextOnly = !added || !removed;
+  return {
+    before,
+    after,
+    line: Math.max(1, firstChange),
+    anchorStart: contextOnly && lines[0][0] !== " ",
+    anchorEnd: contextOnly && lastPrefix !== " ",
+  };
 }
 
 function locate(text, block) {
@@ -54,6 +69,16 @@ function matchHunk(text, hunk) {
   const after = locate(text, hunk.after);
   if (before?.repeated || after?.repeated) {
     return { state: "unclear", reason: "MULTIPLE_MATCHES" };
+  }
+
+  const context = hunk.before.length < hunk.after.length ? before : after;
+  if (context && (!before || !after)) {
+    if (
+      (hunk.anchorStart && context.start !== 1) ||
+      (hunk.anchorEnd && context.end !== text.length)
+    ) {
+      return { state: "unclear", reason: "NO_MATCH" };
+    }
   }
 
   // At a file edge, inserting a line can leave the entire old context

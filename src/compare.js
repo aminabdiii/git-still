@@ -1,18 +1,20 @@
-import { changedFiles, readBlob, readPatch, treeEntries } from "./git.js";
+import { changedFiles, readBlob, readPatches, treeEntries } from "./git.js";
 import { matchHunks, parseHunks } from "./patch.js";
 
-export function readChange(commit) {
-  const files = changedFiles(commit);
+export function readChange(commit, parentNumber) {
+  const { parent, files } = changedFiles(commit, parentNumber);
   if (!files.length) {
-    throw new Error("The commit has no changes against its first parent");
+    const base = parent ? `parent ${parentNumber ?? 1}` : "the empty tree";
+    throw new Error(`The commit has no changes against ${base}`);
   }
 
-  return files.map((file) => {
-    const { before, after } = file;
-    const canDiff = before?.mode.startsWith("100") && before.mode === after?.mode;
-    const hunks = canDiff ? parseHunks(readPatch(before.id, after.id)) : [];
-    return { ...file, hunks };
-  });
+  const modified = files.filter(
+    ({ before, after }) => before?.mode.startsWith("100") && before.mode === after?.mode,
+  );
+  for (const { file, patch } of readPatches(parent, commit, modified)) {
+    file.hunks = parseHunks(patch);
+  }
+  return { parent, files };
 }
 
 function sameEntry(left, right) {
@@ -20,7 +22,7 @@ function sameEntry(left, right) {
 }
 
 function compareFile(file, target) {
-  const { before, after, hunks } = file;
+  const { before, after, hunks = [] } = file;
   const count = hunks.length || 1;
 
   if (sameEntry(after, target)) return Array(count).fill({ state: "present" });
@@ -30,19 +32,20 @@ function compareFile(file, target) {
     return Array(count).fill({ state: "unclear", reason: "MODE_MISMATCH" });
   }
   if (!hunks.length) return [{ state: "unclear", reason: "ENTRY_MISMATCH" }];
-  return matchHunks(readBlob(target.id), hunks);
+  const content = readBlob(target.id);
+  if (content.includes("\0")) {
+    return Array(count).fill({ state: "unclear", reason: "ENTRY_MISMATCH" });
+  }
+  return matchHunks(content, hunks);
 }
 
 export function compare(files, target) {
-  const entries = treeEntries(
-    target,
-    files.map((file) => file.path),
-  );
+  const entries = treeEntries(target, files);
   return files.flatMap((file) => {
     const matches = compareFile(file, entries.get(file.path));
     return matches.map(({ state, reason }, index) => ({
       path: file.path,
-      line: file.hunks[index]?.line ?? null,
+      line: file.hunks?.[index]?.line ?? null,
       state,
       reason,
     }));

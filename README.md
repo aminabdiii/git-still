@@ -1,13 +1,14 @@
 # git-still
 
-![git-still v1.1.0 — Compare a Git commit with branches and tags.](https://raw.githubusercontent.com/aminabdiii/git-still/main/assets/release/v1.1.0/npm-readme-banner.jpg)
+![git-still v1.2.0 — Compare a Git commit with branches and tags.](https://raw.githubusercontent.com/aminabdiii/git-still/v1.2.0/assets/release/v1.2.0/npm-readme-banner.jpg)
 
 [![npm version](https://img.shields.io/npm/v/git-still)](https://www.npmjs.com/package/git-still) [![CI](https://github.com/aminabdiii/git-still/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aminabdiii/git-still/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Which parts of a fix are still in your release branch?**
 
-Compare a commit with several branches or tags in one command. Runs locally,
-reads committed snapshots and has zero runtime npm dependencies.
+Compare one commit with the committed contents of several branches or tags.
+A squash can preserve a fix under a different commit ID. A revert can leave the
+original commit in history after removing the fix.
 
 ```console
 $ git still fix v2.0 undo release refactor backport
@@ -20,9 +21,8 @@ refactor   yes          UNCLEAR  0/2
 backport   no           PRESENT  2/2
 ```
 
-The fix increased both the retry count and the delay. A squash kept both edits
-in `v2.0`. A revert on `undo` restored the old values. On `release`, only the
-retry count survived. See exactly where to look with `--details`.
+Here the fix increased both the retry count and the delay. Only the retry
+count survived on `release`. Use `--details` to find the edits in the original change.
 
 ```console
 $ git still fix release --details
@@ -35,8 +35,8 @@ release    yes          PARTIAL  1/2
 
 ## Install
 
-Requires Node.js 20+ and a recent Git on your PATH. Install
-[`git-still` from npm](https://www.npmjs.com/package/git-still).
+Requires Node.js 20+ and Git on your PATH. Use Git 2.41+ to read
+`.gitattributes` from the source commit. There are no runtime npm dependencies.
 
 ```sh
 npm install -g git-still
@@ -44,32 +44,48 @@ git still --version
 git still -h
 ```
 
-To try the CLI without a global installation, run `npx git-still --help`.
+For a one-off check inside a repository, try `npx git-still HEAD~1`.
 
-## Use
+## Compare commits
 
 ```sh
-git still <commit> [target ...] [--details] [--json]
+git still <commit> [target ...] [--parent <n>] [--details] [--json] [--require-present]
 ```
 
 ```sh
+# Check a previous change against HEAD, including a detached HEAD
 git still HEAD~3
-git still HEAD origin/main origin/dev
-git still a1b2c3d v2.1.0 --details
-git still a1b2c3d v2.1.0 --json --details
+
+# Compare a fix with a remote-tracking branch and an annotated tag
+git still a1b2c3d origin/main v2.1.0 --details
+
+# Inspect what a merge changed relative to its second parent
+git still merge-commit --parent 2 release --details
 ```
 
-Use a commit ID, branch, tag or Git revision expression. Targets default to
-`HEAD`. Remote-tracking refs reflect your last fetch. Your index and working
-files stay untouched. There is no checkout or network request.
+Use a commit ID, branch, tag or single-commit expression such as `HEAD~3`.
+Targets default to `HEAD`. Remote-tracking refs reflect your last fetch.
+The CLI reads local Git objects without checking out files, changing the index
+or fetching objects.
+
+For a merge, the default baseline is its first parent, usually the branch
+that received the merge. `--parent <n>` selects another parent in Git's
+one-based order. A root commit is compared with the empty tree. Selecting
+a nonexistent parent explicitly is an error.
+
+If a branch and tag share a name, use `refs/heads/release` or `refs/tags/release`.
+For an ambiguous short name, Git chooses the revision and the CLI warns on
+stderr with the resolved commit ID.
 
 ## Read the result
 
-**IN HISTORY** asks whether the original commit is an ancestor of the target.
-A `?` means shallow history limits the answer. **MATCHED** counts edits with
-positive evidence of the new version. Each text hunk counts as one edit,
-regardless of its length. Changes checked as whole file entries count once per
-file.
+**IN HISTORY** checks ancestry with `git merge-base --is-ancestor`. In a shallow
+repository, an unconfirmed ancestry check displays `?`. If a source parent is
+missing, fetch enough history to include it before comparing.
+
+**PATCH** describes the target snapshot. **MATCHED** counts edits with positive
+evidence of the new version. Each text hunk counts once regardless of length.
+A whole-file comparison counts once per path.
 
 | PATCH     | Evidence in the target                                   |
 | --------- | -------------------------------------------------------- |
@@ -78,65 +94,62 @@ file.
 | `PARTIAL` | Some match each version and every edit is accounted for. |
 | `UNCLEAR` | At least one edit is ambiguous. Check `--details`.       |
 
-A successful comparison exits with code 0 for every result. Invalid input,
-empty changes and Git errors exit with code 1.
+Use `git branch --contains` to list branches with a commit in their history.
+Use `git cherry` to find patch-equivalent commits after a rebase or cherry-pick.
+Use `git still` when you need to check which edits survived later changes.
 
-With `--details`, each `unclear` result includes a reason code.
+## Use in CI
 
-| Reason                | Evidence                                                   |
-| --------------------- | ---------------------------------------------------------- |
-| `NO_MATCH`            | Neither hunk version matched the target text.              |
-| `MULTIPLE_MATCHES`    | At least one hunk version matched more than once.          |
-| `BOTH_VERSIONS`       | The old and new hunk versions have independent matches.    |
-| `OVERLAPPING_MATCHES` | Two hunks claim some of the same target lines.             |
-| `PATH_MISSING`        | The path is absent, and absence matches neither version.   |
-| `MODE_MISMATCH`       | The mode differs from the changed entry's mode.            |
-| `ENTRY_MISMATCH`      | The whole entry matches neither the old nor the new entry. |
+```sh
+git still "$FIX_SHA" origin/main origin/release --require-present --json --details > report.json
+```
 
-For deletions, the mode comparison uses the original entry.
+By default, every completed comparison exits **0**. With `--require-present`,
+every target must be `PRESENT` for exit **0**, even when the source is absent
+from history. Any other status gives exit **2** and still writes the complete
+report. Invalid input, empty changes and Git errors give exit **1**, with a
+message on stderr and empty stdout.
 
-## JSON output
+### JSON contract
 
-`--json` writes one JSON document to stdout. The report has `schemaVersion: 1`,
-a `source` object with `ref` and full commit `sha`, and a `targets` array in
-argument order. Each target has `ref`, `sha`, `inHistory` (`true`, `false`, or
-`null` if shallow history limits the answer), `status`, `matched`, and `total`.
+`--json` writes one document to stdout with `schemaVersion: 1`.
 
-Combine it with `--details` to include a `details` array per target. Each detail
-has `path`, `line` (the original change's line number, or `null` for whole
-entries), and `state` (`present`, `before`, or `unclear`). Unclear details also
-include a `reason` code. On an error, stdout is empty and the message goes to stderr.
+- `source` has the input `ref` and full commit `sha`. Only an explicit
+  `--parent` adds `source.parent` with its `number` and full `sha`.
+- `targets` preserves argument order and duplicates. Each entry has `ref`,
+  `sha`, `inHistory` (boolean or `null` for uncertain shallow ancestry),
+  `status`, `matched` and `total`.
+- `--details` adds a `details` array per target. Each edit has `path`, `line`
+  (in the source change, or `null` for whole entries) and `state` (`present`,
+  `before` or `unclear`). Unclear edits also have a `reason`.
 
-## How it works
+| Reason                | Meaning                                                         |
+| --------------------- | --------------------------------------------------------------- |
+| `NO_MATCH`            | Neither side matched with the required context and boundaries.  |
+| `MULTIPLE_MATCHES`    | At least one hunk version matched more than once.               |
+| `BOTH_VERSIONS`       | The old and new hunk versions have independent matches.         |
+| `OVERLAPPING_MATCHES` | Two hunks claim some of the same target lines.                  |
+| `PATH_MISSING`        | The path is absent, and absence matches neither version.        |
+| `MODE_MISMATCH`       | The entry mode differs from the changed entry's mode.           |
+| `ENTRY_MISMATCH`      | Neither whole entry matches, or the target contains a NUL byte. |
 
-- Compare the commit with its first parent, or an empty tree for a root commit.
-- Check file identity and mode first. For modified text, count each Git diff
-  hunk as one edit. Search for its old and new lines with two lines of context
-  on either side. Detail locations refer to the original change.
-- Require unique matches. Repeated blocks, overlapping matches and nearby
-  rewrites can yield `UNCLEAR`. A block that moves within the file can still match.
-- Compare added, removed, binary and mode-changed files as whole entries.
-  A rename counts as a deletion and an addition at the corresponding paths.
+## Matching rules and limits
 
-The report describes text at the same paths. A hunk can still match after
-moving to a different function in that file. Review equivalent rewrites,
-runtime behavior and deployment status separately. Paths must be UTF-8.
-Each Git command can return up to 32 MiB of output.
-
-When a branch and tag share a name, use a fully qualified ref such as
-`refs/heads/release` or `refs/tags/release`. Git may otherwise resolve the
-short name to the tag.
-
-## Validation
-
-Version 1.0.0 passed 13 regression tests on Node.js 20, 22, 24 and 26, with
-CI checks on Linux, macOS and Windows. Additional post-release testing
-verified 25,000 generated hunk comparisons, 400 file paths, 12 historical
-reverts and three matching changes on divergent Express histories. The
-published npm archive was also installed and tested independently.
-
-[View CI results](https://github.com/aminabdiii/git-still/actions) ·
-[Report an issue](https://github.com/aminabdiii/git-still/issues)
+- Exact Git object IDs and modes take precedence. Added, deleted, binary and
+  mode-changed files, symlinks and submodules are compared as whole entries.
+  A rename counts as a deletion and an addition. Later renames are not followed.
+- For modified text, Git produces hunks with up to two lines of context per side.
+  The old and new lines must match byte for byte, including line endings.
+  A unique block can move within the same file, even into another function.
+  Context alone at a file edge must still touch that edge.
+- A rewrite can be equivalent and still yield `UNCLEAR`. A text match cannot
+  establish runtime behavior or deployment status.
+- Git's binary classification and diff attributes affect hunk generation.
+  Older Git versions can use the checkout's attributes. External diff and
+  text conversion commands are disabled.
+- Changed paths must be UTF-8. Git output is limited to 32 MiB per command.
+  Large patch batches are retried in smaller groups. An individual patch or
+  target blob over the limit fails the comparison.
 
 ## Development
 
@@ -146,7 +159,8 @@ npm run check
 npm run format
 ```
 
-The tests create disposable Git repositories. Prettier is the only development
-dependency. The command runs directly from source without a build step.
+The tests use disposable Git repositories. The CLI runs directly from source,
+with no compilation step. Prettier is the only development dependency.
 
-[MIT](LICENSE)
+[Release notes](CHANGELOG.md) · [CI results](https://github.com/aminabdiii/git-still/actions) ·
+[Report an issue](https://github.com/aminabdiii/git-still/issues) · [MIT](LICENSE)

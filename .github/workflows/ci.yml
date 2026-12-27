@@ -28,4 +28,10 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
-      - run: npm pack --dry-run
+      - name: Install and run the packed CLI
+        shell: bash
+        run: |
+          archive=$(npm pack --silent)
+          target=$(mktemp -d)
+          npm install --prefix "$target" --offline --ignore-scripts --no-audit --no-fund "$PWD/$archive"
+          "$target/node_modules/.bin/git-still" --version

@@ -1,25 +1,34 @@
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 
+/** @type {NodeJS.ProcessEnv} */
 const env = {
   ...process.env,
   GIT_NO_LAZY_FETCH: "1",
   GIT_ALLOW_PROTOCOL: "",
   LC_ALL: "C",
 };
-// Git gives this variable precedence over the patch's --unified option.
+// Pathspecs and patch context are part of the comparison, not user preferences.
 delete env.GIT_DIFF_OPTS;
+delete env.GIT_LITERAL_PATHSPECS;
+delete env.GIT_GLOB_PATHSPECS;
+delete env.GIT_NOGLOB_PATHSPECS;
+delete env.GIT_ICASE_PATHSPECS;
 
-function run(args, accepted = [0]) {
-  const result = spawnSync("git", ["--literal-pathspecs", ...args], {
-    env,
+function run(args, { accepted = [0], attrSource = "" } = {}) {
+  const result = spawnSync("git", args, {
+    env: attrSource ? { ...env, GIT_ATTR_SOURCE: attrSource } : env,
     maxBuffer: 32 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  if (result.error?.code === "ENOBUFS") {
-    throw new Error("Git output exceeds the 32 MiB limit");
+  if (result.error) {
+    const code = "code" in result.error && result.error.code;
+    if (code === "ENOBUFS") {
+      throw new Error("Git output exceeds the 32 MiB limit", { cause: result.error });
+    }
+    if (code === "ENOENT") throw new Error("Git not found. Install Git and check PATH.");
+    throw result.error;
   }
-  if (result.error) throw result.error;
   if (!accepted.includes(result.status)) {
     throw new Error(result.stderr.toString().trim() || "Git failed");
   }
@@ -32,13 +41,30 @@ function git(...args) {
 
 export function resolveCommit(ref) {
   const result = run(
-    ["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"],
-    [0, 1],
+    [
+      "-c",
+      "core.warnAmbiguousRefs=true",
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      ref + "^{commit}",
+    ],
+    { accepted: [0, 128] },
   );
-  if (result.status === 1) {
-    throw new Error(`Unknown commit or ref ${JSON.stringify(ref)}`);
+  const message = result.stderr.toString().trim();
+  if (result.status !== 0) {
+    if (message.includes("Needed a single revision")) {
+      throw new Error(`Unknown commit or ref ${JSON.stringify(ref)}. Specify one local commit.`);
+    }
+    throw new Error(message || "Git failed to resolve the commit");
   }
-  return result.stdout.toString().trim();
+  const sha = result.stdout.toString().trim();
+  if (message.includes("is ambiguous")) {
+    console.error(
+      `git-still: ambiguous ref ${JSON.stringify(ref)} resolved to ${sha}. Use refs/heads/... or refs/tags/...`,
+    );
+  }
+  return sha;
 }
 
 function isShallow() {
@@ -46,7 +72,8 @@ function isShallow() {
 }
 
 export function inHistory(source, target) {
-  const result = run(["merge-base", "--is-ancestor", source, target], [0, 1]);
+  if (source === target) return true;
+  const result = run(["merge-base", "--is-ancestor", source, target], { accepted: [0, 1] });
   if (result.status === 0) return true;
   return isShallow() ? null : false;
 }
@@ -55,23 +82,30 @@ function entry(mode, id) {
   return mode === "000000" ? null : { mode, id };
 }
 
-function firstParent(commit) {
-  // Read the stored parent even at the boundary of a shallow clone.
+function readParent(commit, number) {
+  // Read the stored parents even at the boundary of a shallow clone.
   const header = git("cat-file", "commit", commit).toString().split("\n\n", 1)[0];
-  const parent = header.match(/^parent ([0-9a-f]+)$/m)?.[1];
+  const parents = Array.from(header.matchAll(/^parent ([0-9a-f]+)$/gm), (match) => match[1]);
+  const index = number ?? 1;
+  const parent = parents[index - 1];
+  if (!parent && number !== undefined) {
+    throw new Error(
+      `Commit ${commit.slice(0, 10)} has no parent ${number} (${parents.length} parents)`,
+    );
+  }
   if (parent && isShallow()) {
-    const result = run(["cat-file", "-e", parent], [0, 1]);
+    const result = run(["cat-file", "-e", parent], { accepted: [0, 1] });
     if (result.status === 1) {
       throw new Error(
-        "Missing first parent in this shallow clone. Fetch more history and try again.",
+        `Missing parent ${index} in this shallow clone. Fetch more history and try again.`,
       );
     }
   }
   return parent;
 }
 
-export function changedFiles(commit) {
-  const parent = firstParent(commit);
+export function changedFiles(commit, parentNumber) {
+  const parent = readParent(commit, parentNumber);
   const revisions = parent ? [parent, commit] : [commit];
   const raw = git(
     "diff-tree",
@@ -100,16 +134,31 @@ export function changedFiles(commit) {
       after: entry(newMode, newId),
     });
   }
-  return files;
+  return { parent, files };
 }
 
-export function treeEntries(commit, paths) {
+// Leave room for quoting, pathspec prefixes and Git options on Windows.
+function* batches(files) {
+  let batch = [];
+  let size = 0;
+  for (const file of files) {
+    const length = file.path.length * 2 + 20;
+    if (batch.length && (size + length > 30000 || batch.length === 128)) {
+      yield batch;
+      batch = [];
+      size = 0;
+    }
+    batch.push(file);
+    size += length;
+  }
+  if (batch.length) yield batch;
+}
+
+export function treeEntries(commit, files) {
   const entries = new Map();
-  // Bound the command line for changes with many paths.
-  const batchSize = 128;
-  for (let i = 0; i < paths.length; i += batchSize) {
-    const batch = paths.slice(i, i + batchSize);
-    const raw = git("ls-tree", "--full-tree", "-z", commit, "--", ...batch);
+  for (const batch of batches(files)) {
+    const paths = batch.map((file) => file.path);
+    const raw = git("--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", ...paths);
     for (const row of raw.toString().split("\0")) {
       if (!row) continue;
       const tab = row.indexOf("\t");
@@ -120,27 +169,59 @@ export function treeEntries(commit, paths) {
   return entries;
 }
 
-// Latin-1 maps each byte to one character so the diff and blob compare exactly.
-export function readPatch(before, after) {
-  return git(
-    "-c",
-    "diff.suppressBlankEmpty=false",
-    "diff",
-    "--no-relative",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--diff-algorithm=myers",
-    "--indent-heuristic",
-    "--inter-hunk-context=0",
-    "--unified=2",
-    "-O/dev/null",
-    before,
-    after,
-    "--",
-  ).toString("latin1");
+function* patchBatch(parent, commit, batch) {
+  let output;
+  try {
+    output = run(
+      [
+        "-c",
+        "diff.suppressBlankEmpty=false",
+        "diff-tree",
+        "--no-renames",
+        "--no-relative",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--full-index",
+        "--diff-algorithm=myers",
+        "--indent-heuristic",
+        "--inter-hunk-context=0",
+        "--unified=2",
+        "-O/dev/null",
+        parent,
+        commit,
+        "--",
+        ...batch.map((file) => ":(top,literal)" + file.path),
+      ],
+      { attrSource: commit },
+    ).stdout;
+  } catch (error) {
+    // Keep the output limit per file even when several large diffs share a batch.
+    if (error.cause?.code !== "ENOBUFS" || batch.length === 1) throw error;
+    const middle = Math.floor(batch.length / 2);
+    yield* patchBatch(parent, commit, batch.slice(0, middle));
+    yield* patchBatch(parent, commit, batch.slice(middle));
+    return;
+  }
+
+  // Raw records and patches share tree order. Check the full IDs before pairing
+  // them so no quoted filename or unexpected diff format can misassign a hunk.
+  const patches = output.toString("latin1").split("\ndiff --git ");
+  if (patches.length !== batch.length) throw new Error("Unexpected number of Git patches");
+  for (const [index, file] of batch.entries()) {
+    const patch = patches[index];
+    if (!patch.includes(`\nindex ${file.before.id}..${file.after.id} `)) {
+      throw new Error(`Unexpected Git patch for ${JSON.stringify(file.path)}`);
+    }
+    yield { file, patch };
+  }
 }
 
+export function* readPatches(parent, commit, files) {
+  for (const batch of batches(files)) yield* patchBatch(parent, commit, batch);
+}
+
+// Latin-1 maps each byte to one character so the diff and blob compare exactly.
 export function readBlob(id) {
   return git("cat-file", "blob", id).toString("latin1");
 }

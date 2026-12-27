@@ -18,7 +18,7 @@ function repository(t) {
   }
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = join(cwd, ".gitconfig");
-  const options = { cwd, env, encoding: "utf8" };
+  const options = { cwd, env, encoding: /** @type {const} */ ("utf8") };
 
   function git(args, input) {
     return execFileSync("git", args, { ...options, input }).trim();
@@ -53,7 +53,7 @@ function repository(t) {
     return stdout;
   }
 
-  return { cwd, env, git, snapshot, run, check };
+  return { cwd, env, git, snapshot, run, check, options };
 }
 
 test("distinguishes a squash, an undo, a partial undo and a rewrite", (t) => {
@@ -98,10 +98,10 @@ test("a block may move but must match uniquely on a line boundary", (t) => {
   snapshot("moved", { file: "preface\nnew\n" }, change);
   snapshot("suffix", { file: "renew\n" }, change);
   const output = check("fix", "repeated", "both", "moved", "suffix", "--details");
-  assert.match(output, /repeated +yes +UNCLEAR +0\/1\n +unclear +file:1  MULTIPLE_MATCHES/);
-  assert.match(output, /both +yes +UNCLEAR +0\/1\n +unclear +file:1  BOTH_VERSIONS/);
+  assert.match(output, /repeated +yes +UNCLEAR +0\/1\n +unclear +file:1 {2}MULTIPLE_MATCHES/);
+  assert.match(output, /both +yes +UNCLEAR +0\/1\n +unclear +file:1 {2}BOTH_VERSIONS/);
   assert.match(output, /moved +yes +PRESENT/);
-  assert.match(output, /suffix +yes +UNCLEAR +0\/1\n +unclear +file:1  NO_MATCH/);
+  assert.match(output, /suffix +yes +UNCLEAR +0\/1\n +unclear +file:1 {2}NO_MATCH/);
 });
 
 test("reports a unique matching block even when it moved to another function", (t) => {
@@ -173,7 +173,7 @@ test("preserves patch context even when GIT_DIFF_OPTS requests zero context", (t
   const fix = snapshot("fix", { file: "context\nnew\nend\n" }, base);
   snapshot("main", { file: "different context\nnew\nend\n" }, fix);
   const baseline = check("fix", "--details");
-  assert.match(baseline, /HEAD +yes +UNCLEAR +0\/1\n +unclear +file:2  NO_MATCH/);
+  assert.match(baseline, /HEAD +yes +UNCLEAR +0\/1\n +unclear +file:2 {2}NO_MATCH/);
   env.GIT_DIFF_OPTS = "--unified=0";
   assert.equal(check("fix", "--details"), baseline);
 });
@@ -210,11 +210,11 @@ test("explains whole-entry mismatches and honors exact additions and deletions",
   );
   assert.match(
     output,
-    /rewritten +yes +UNCLEAR +0\/3\n +unclear +added  ENTRY_MISMATCH\n +unclear +edited:1  PATH_MISSING\n +unclear +removed  ENTRY_MISMATCH/,
+    /rewritten +yes +UNCLEAR +0\/3\n +unclear +added {2}ENTRY_MISMATCH\n +unclear +edited:1 {2}PATH_MISSING\n +unclear +removed {2}ENTRY_MISMATCH/,
   );
   assert.match(
     output,
-    /executable +yes +UNCLEAR +2\/3\n +present +added\n +unclear +edited:1  MODE_MISMATCH/,
+    /executable +yes +UNCLEAR +2\/3\n +present +added\n +unclear +edited:1 {2}MODE_MISMATCH/,
   );
 });
 
@@ -328,11 +328,11 @@ test("one remaining block cannot account for two separate edits", (t) => {
   assert.match(output, /fix +yes +PRESENT +2\/2/);
   assert.match(
     output,
-    /one +yes +UNCLEAR +0\/2\n +unclear +file:3  OVERLAPPING_MATCHES\n +unclear +file:9  OVERLAPPING_MATCHES/,
+    /one +yes +UNCLEAR +0\/2\n +unclear +file:3 {2}OVERLAPPING_MATCHES\n +unclear +file:9 {2}OVERLAPPING_MATCHES/,
   );
   assert.match(
     output,
-    /previous +yes +UNCLEAR +0\/2\n +unclear +file:3  OVERLAPPING_MATCHES\n +unclear +file:9  OVERLAPPING_MATCHES/,
+    /previous +yes +UNCLEAR +0\/2\n +unclear +file:3 {2}OVERLAPPING_MATCHES\n +unclear +file:9 {2}OVERLAPPING_MATCHES/,
   );
 });
 
@@ -352,4 +352,279 @@ test("reports uncertain ancestry at a shallow boundary", (t) => {
   writeFileSync(join(cwd, ".git", "shallow"), tip + "\n");
   assert.match(check("fix"), /HEAD +\? +PRESENT +1\/1/);
   assert.equal(JSON.parse(check("fix", "--json")).targets[0].inHistory, null);
+});
+
+test("context alone cannot prove an insertion or deletion at a displaced file edge", (t) => {
+  const { snapshot, check } = repository(t);
+  const rows = "a\nb\nc\nd\n";
+  const plain = { start: rows, end: rows };
+  const edges = (line) => ({ start: line + rows, end: rows + line });
+  const base = snapshot("base", edges("old\n"));
+  const deletion = snapshot("deletion", plain, base);
+  snapshot("insertion", edges("new\n"), deletion);
+  snapshot("main", edges("other\n"), deletion);
+  for (const ref of ["deletion", "insertion"]) {
+    const [target] = JSON.parse(check(ref, "--details", "--json")).targets;
+    assert.equal(target.status, "UNCLEAR");
+    assert.deepEqual(
+      target.details.map((detail) => detail.reason),
+      ["NO_MATCH", "NO_MATCH"],
+    );
+  }
+});
+
+test("a text fragment inside a binary target is not a match", (t) => {
+  const { snapshot, check } = repository(t);
+  const base = snapshot("base", { file: "old\n" });
+  const fix = snapshot("fix", { file: "new\n" }, base);
+  snapshot("main", { file: "new\n\0binary" }, fix);
+  assert.match(check("fix", "--details"), /UNCLEAR +0\/1\n +unclear +file:1 {2}ENTRY_MISMATCH/);
+});
+
+test("uses source paths and committed attributes, independent of the checkout", (t) => {
+  const { cwd, snapshot, check, env, git } = repository(t);
+  const files = (text) => ({ ".gitattributes": "*.dat -diff\n", "a.dat": text, "b.txt": text });
+  const base = snapshot("base", files("old\n"));
+  const fix = snapshot("fix", files("new\n"), base);
+  snapshot("main", { ...files("new\nmore\n"), ".gitattributes": "* -diff\n" }, fix);
+  git(["config", "diff.external", "must-not-run"]);
+  writeFileSync(join(cwd, ".gitattributes"), "* -diff\n");
+  env.GIT_ATTR_SOURCE = "main";
+  env.GIT_GLOB_PATHSPECS = "1";
+  const output = check("fix", "--details");
+  assert.match(output, /UNCLEAR +1\/2\n +unclear +a.dat {2}ENTRY_MISMATCH\n +present +b.txt:1/);
+});
+
+test("lets a merge be inspected relative to a specific parent", (t) => {
+  const { snapshot, check, run, git } = repository(t);
+  const left = snapshot("left", { a: "1" });
+  const right = snapshot("right", { b: "2", c: "3" });
+  const sha = snapshot("main", { a: "1", b: "2", c: "3" }, left, right);
+  git(["tag", "-a", "v2", "-m", "release", "main"]);
+  const report = JSON.parse(check("v2", "--parent", "2", "left", "right", "--json", "--details"));
+  assert.deepEqual(report.source, { ref: "v2", sha, parent: { number: 2, sha: right } });
+  assert.deepEqual(
+    report.targets.map(({ status }) => status),
+    ["PRESENT", "BEFORE"],
+  );
+  assert.deepEqual(report.targets[0].details, [{ path: "a", line: null, state: "present" }]);
+  assert.match(check("--parent", "2", "v2"), /parent 2.*\nTARGET.*\nHEAD +yes +PRESENT +1\/1/);
+  for (const args of [
+    ["left", "--parent", "1"],
+    ["main", "--parent", "3"],
+    ["main", "--parent", "0"],
+    ["main", "--parent", "1.5"],
+    ["main", "--parent"],
+    ["main", "--parent", "1", "--parent", "2"],
+  ]) {
+    const result = run(...args, "--json");
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /parent/i);
+  }
+});
+
+test("require-present gates all targets on evidence while preserving the report", (t) => {
+  const { snapshot, run, check } = repository(t);
+  const base = snapshot("base", { x: "old", y: "old" });
+  const fix = snapshot("fix", { x: "new", y: "new" }, base);
+  snapshot("copy", { x: "new", y: "new" }, base);
+  snapshot("partial", { x: "old", y: "new" }, fix);
+  snapshot("main", { x: "?", y: "new" }, fix);
+  assert.match(check("fix", "copy", "--require-present"), /copy +no +PRESENT/);
+  for (const target of ["base", "partial", "HEAD"]) {
+    const args = ["fix", target, "copy", "--details", "--json"];
+    const result = run(...args, "--require-present");
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, check(...args));
+    assert.equal(result.stderr, "");
+  }
+  assert.equal(run("fix", "missing", "--require-present").status, 1);
+});
+
+test("warns about Git's ref choice without corrupting JSON", (t) => {
+  const { snapshot, git, run, check } = repository(t);
+  const base = snapshot("base", { x: "old" });
+  const fix = snapshot("fix", { x: "new" }, base);
+  git(["tag", "fix", "base"]);
+  git(["config", "core.warnAmbiguousRefs", "false"]);
+  const result = run("fix", "refs/heads/fix", "--json");
+  assert.equal(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).source.sha, base);
+  assert.match(result.stderr, /ambiguous.*refs\/heads\/.*refs\/tags\//i);
+  assert.equal(JSON.parse(check("refs/heads/fix", "refs/tags/fix", "--json")).source.sha, fix);
+});
+
+test("follows snapshot evidence through cherry-pick, rebase, squash, revert and detached HEAD", (t) => {
+  const { cwd, git, check } = repository(t);
+  const commit = (name, file, text) => {
+    writeFileSync(join(cwd, file), text);
+    git(["add", "--", file]);
+    git(["commit", "-qm", name]);
+  };
+  commit("base", "retry", "old\n");
+  git(["switch", "-qc", "topic"]);
+  commit("change", "retry", "new\n");
+  git(["tag", "fix"]);
+  commit("extra", "notes", "notes\n");
+  git(["switch", "-q", "main"]);
+  commit("release", "version", "1\n");
+  git(["switch", "-qc", "picked"]);
+  git(["cherry-pick", "fix"]);
+  assert.match(git(["cherry", "picked", "fix"]), /^- /);
+  git(["switch", "-qc", "undone"]);
+  git(["revert", "--no-edit", "HEAD"]);
+  assert.match(git(["cherry", "undone", "fix"]), /^- /);
+  git(["switch", "-qc", "squashed", "main"]);
+  git(["merge", "--squash", "topic"]);
+  git(["commit", "-qm", "squash"]);
+  git(["rebase", "-q", "main", "topic"]);
+  git(["switch", "-q", "--detach", "fix"]);
+  git(["revert", "--no-edit", "HEAD"]);
+  const report = JSON.parse(
+    check("fix", "picked", "undone", "squashed", "topic", "HEAD", "--json"),
+  );
+  assert.deepEqual(
+    report.targets.map(({ inHistory, status }) => [inHistory, status]),
+    [
+      [false, "PRESENT"],
+      [false, "BEFORE"],
+      [false, "PRESENT"],
+      [false, "PRESENT"],
+      [true, "BEFORE"],
+    ],
+  );
+  assert.match(check("fix"), /HEAD +yes +BEFORE/);
+});
+
+test("treats a rename as two entries and does not follow later renames", (t) => {
+  const { cwd, git, check } = repository(t);
+  writeFileSync(join(cwd, "old"), "value\n");
+  git(["add", "old"]);
+  git(["commit", "-qm", "base"]);
+  git(["mv", "old", "new"]);
+  git(["commit", "-qm", "rename"]);
+  git(["mv", "new", "later"]);
+  git(["commit", "-qm", "move again"]);
+  const { targets } = JSON.parse(
+    check("HEAD~1", "HEAD~2", "HEAD~1", "HEAD", "--details", "--json"),
+  );
+  assert.deepEqual(
+    targets.map(({ status }) => status),
+    ["BEFORE", "PRESENT", "PARTIAL"],
+  );
+  assert.deepEqual(targets[2].details, [
+    { path: "new", line: null, state: "before" },
+    { path: "old", line: null, state: "present" },
+  ]);
+});
+
+test("uses entry identity for executable bits, symlinks and gitlinks", (t) => {
+  const { snapshot, git, check } = repository(t);
+  const base = snapshot("base", { tool: "run\n", link: "target" });
+  git(["update-index", "--cacheinfo", "100755", git(["rev-parse", "base:tool"]), "tool"]);
+  git(["update-index", "--cacheinfo", "120000", git(["rev-parse", "base:link"]), "link"]);
+  git(["update-index", "--add", "--cacheinfo", "160000", base, "module"]);
+  const fix = git(["commit-tree", git(["write-tree"]), "-p", base, "-m", "types"]);
+  git(["update-ref", "refs/heads/main", fix]);
+  const { targets } = JSON.parse(check("main", "base", "main", "--details", "--json"));
+  assert.deepEqual(
+    targets.map(({ status, total }) => [status, total]),
+    [
+      ["BEFORE", 3],
+      ["PRESENT", 3],
+    ],
+  );
+  assert.ok(targets.every((target) => target.details.every((detail) => detail.line === null)));
+});
+
+test("does not mistake a real shallow source for a root commit", (t) => {
+  const { cwd, snapshot, git, options, run, check } = repository(t);
+  const base = snapshot("base", { file: "a" });
+  snapshot("main", { file: "b" }, base);
+  git(["clone", "--no-local", "--depth=1", "-q", ".", "shallow"]);
+  options.cwd = join(cwd, "shallow");
+  assert.equal(git(["rev-parse", "--is-shallow-repository"]), "true");
+  const result = run("HEAD", "--json");
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /Missing parent 1 in this shallow clone/);
+  git(["fetch", "-q", "--deepen=1"]);
+  assert.match(check("HEAD"), /PRESENT +1\/1/);
+});
+
+test("batches literal paths from a subdirectory and keeps patches paired with their files", (t) => {
+  const { cwd, git, check, options } = repository(t);
+  const paths = Array.from({ length: 130 }, (_, i) => `src/[x] ${i}.txt`);
+  paths.push("-leading", "other/نرخ");
+  if (process.platform !== "win32") paths.push("a\tb\nc");
+  const commit = (ref, first, second, parent) => {
+    const ids = [first, second].map((value) => git(["hash-object", "-w", "--stdin"], value));
+    git(
+      ["update-index", "-z", "--index-info"],
+      paths.map((path, i) => `100644 ${ids[i % 2]}\t${path}\0`).join(""),
+    );
+    const tree = git(["write-tree"]);
+    const sha = git(["commit-tree", tree, "-m", ref, ...(parent ? ["-p", parent] : [])]);
+    git(["update-ref", "refs/heads/" + ref, sha]);
+    return sha;
+  };
+  const base = commit("base", "a\n", "old\n", null);
+  const fix = commit("fix", "a\nb\n", "new\n", base);
+  commit("main", "a\nb\n", "old\n", fix);
+  options.cwd = join(cwd, "sub");
+  mkdirSync(options.cwd);
+  const [target] = JSON.parse(check("fix", "--details", "--json")).targets;
+  assert.equal(target.status, "PARTIAL");
+  assert.equal(target.total, paths.length);
+  for (const { path, line, state } of target.details) {
+    assert.ok(paths.includes(path));
+    const even = paths.indexOf(path) % 2 === 0;
+    assert.equal(line, even ? 2 : 1);
+    assert.equal(state, even ? "present" : "before");
+  }
+});
+
+test("keeps the original order and labels when several refs name one target", (t) => {
+  const { snapshot, git, check } = repository(t);
+  const base = snapshot("base", { file: "a" });
+  snapshot("main", { file: "b" }, base);
+  git(["tag", "alias", "main"]);
+  const refs = ["HEAD", "base", "alias", "HEAD"];
+  const { targets } = JSON.parse(check("main", "--json", "--details", ...refs));
+  assert.deepEqual(
+    targets.map(({ ref }) => ref),
+    refs,
+  );
+  assert.deepEqual(targets[2], { ...targets[0], ref: "alias" });
+  assert.deepEqual(targets[3], targets[0]);
+});
+
+test(
+  "rejects non-UTF-8 change paths without reporting a replacement character",
+  {
+    skip: process.platform === "win32",
+  },
+  (t) => {
+    const { git, run } = repository(t);
+    const id = git(["hash-object", "-w", "--stdin"], "data");
+    const input = Buffer.concat([Buffer.from(`100644 ${id}\t`), Buffer.from([255, 0])]);
+    git(["update-index", "-z", "--index-info"], input);
+    git(["update-ref", "refs/heads/main", git(["commit-tree", git(["write-tree"]), "-m", "root"])]);
+    const result = run("HEAD", "--json");
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /non-UTF-8 path/);
+  },
+);
+
+test("help and version work without Git and a comparison explains a missing executable", (t) => {
+  const { env, run, check } = repository(t);
+  env.PATH = "";
+  assert.match(check("-h"), /--parent.*\n.*--details.*\n.*--json.*\n.*--require-present/);
+  assert.match(check("--version"), /^\d+\.\d+\.\d+\s*$/);
+  const result = run("HEAD", "--json");
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /Git not found/);
 });
