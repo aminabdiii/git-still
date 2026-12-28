@@ -164,3 +164,11 @@ with no compilation step. Prettier is the only development dependency.
 
 [Release notes](CHANGELOG.md) · [CI results](https://github.com/aminabdiii/git-still/actions) ·
 [Report an issue](https://github.com/aminabdiii/git-still/issues) · [MIT](LICENSE)
+
+## About the developer
+
+[Amin Abdi](https://aminabdi.vercel.app) · Software Engineer
+
+I built this Node.js CLI to check which parts of a fix made it into a release branch, even after a squash or a partial revert.
+
+[GitHub](https://github.com/aminabdiii) · [LinkedIn](https://www.linkedin.com/in/amin-abdi-340273349/) · [Telegram](https://t.me/AminAP9) · [Instagram](https://www.instagram.com/aminap27_/) · [Email](mailto:aminabdiii2006@gmail.com) · [Contact](https://aminabdi.vercel.app#contact)

@@ -3,7 +3,7 @@
   "version": "1.2.0",
   "description": "Check which parts of a Git commit are still present on branches and tags, even after a squash or revert.",
   "license": "MIT",
-  "author": "aminabdiii (https://github.com/aminabdiii)",
+  "author": "Amin Abdi (https://aminabdi.vercel.app)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/aminabdiii/git-still.git"
